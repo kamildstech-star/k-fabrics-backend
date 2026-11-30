@@ -7,10 +7,18 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Validation\ValidationException;
 
 class Product extends Model
 {
     use HasFactory;
+
+    protected $attributes = ['status' => 'draft'];
+
+    protected static function booted(): void
+    {
+        static::deleting(fn () => throw ValidationException::withMessages(['status' => 'Archive catalog products instead of deleting them.']));
+    }
 
     protected $fillable = [
         'category_id',

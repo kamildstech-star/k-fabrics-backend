@@ -22,6 +22,8 @@ class OrderLifecycle
 
     public const COD_EXPIRY_REASON = 'COD confirmation not received before the stock hold expired.';
 
+    public const WHATSAPP_CANCEL_REASON = 'Customer canceled via WhatsApp confirmation';
+
     public function received(Order $order): int
     {
         return (int) $order->payments()->where('kind', 'receipt')->sum('amount_minor')

@@ -12,4 +12,6 @@ return [
     'custom_fitting_fee_minor' => 30000,
     'shipping_fee_minor' => 25000,
     'free_shipping_at_minor' => 500000,
+    // Only set this after verifying operational delivery coverage with the courier.
+    'delivery_cities' => env('CHECKOUT_DELIVERY_CITIES', ''),
 ];

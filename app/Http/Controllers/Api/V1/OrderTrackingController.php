@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\TrackOrderRequest;
 use App\Models\StitchingRequest;
 use App\Services\CheckoutPricing;
+use App\Services\CustomerOrderStatus;
 use App\Services\OrderTracking;
 use Illuminate\Http\JsonResponse;
 
@@ -31,6 +32,7 @@ class OrderTrackingController extends Controller
             'courier_name' => $order->courier_name,
             'tracking_number' => $order->tracking_number,
             'created_at' => $order->created_at?->toISOString(),
+            ...CustomerOrderStatus::details($order),
             'stitching_requests' => $stitching->map(fn (StitchingRequest $request) => [
                 'request_type' => $request->request_type,
                 'status' => $request->status,

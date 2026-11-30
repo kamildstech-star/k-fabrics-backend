@@ -12,6 +12,7 @@ use Filament\Forms\Set;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 
 class ProductResource extends Resource
@@ -106,24 +107,27 @@ class ProductResource extends Resource
                                     ->label('Regular Price')
                                     ->prefix('Rs.')
                                     ->required()
-                                    ->numeric(),
+                                    ->numeric()
+                                    ->minValue(0.01)
+                                    ->maxValue(99_999_999.99)
+                                    ->step(0.01),
                                 Forms\Components\TextInput::make('sale_price')
                                     ->label('Sale Price')
                                     ->prefix('Rs.')
                                     ->numeric()
+                                    ->minValue(0.01)
+                                    ->maxValue(99_999_999.99)
+                                    ->step(0.01)
+                                    ->lt('base_price')
                                     ->placeholder('Optional sale price'),
                             ]),
 
                         Forms\Components\Section::make('Status & Visibility')
                             ->schema([
-                                Forms\Components\Select::make('status')
-                                    ->options([
-                                        'draft' => 'Draft',
-                                        'active' => 'Active',
-                                        'archived' => 'Archived',
-                                    ])
-                                    ->default('active')
-                                    ->required(),
+                                Forms\Components\Placeholder::make('status_display')
+                                    ->label('Publication status')
+                                    ->content(fn (?Product $record): string => ucfirst($record?->status ?? 'draft'))
+                                    ->helperText('Save as a draft, add images and variants, then check readiness and publish.'),
                                 Forms\Components\Toggle::make('is_featured')
                                     ->label('Feature on Homepage')
                                     ->default(false),
@@ -197,13 +201,17 @@ class ProductResource extends Resource
             ])
             ->actions([
                 Tables\Actions\EditAction::make(),
-                Tables\Actions\DeleteAction::make(),
-            ])
-            ->bulkActions([
-                Tables\Actions\BulkActionGroup::make([
-                    Tables\Actions\DeleteBulkAction::make(),
-                ]),
             ]);
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        return false;
+    }
+
+    public static function canDeleteAny(): bool
+    {
+        return false;
     }
 
     public static function getRelations(): array

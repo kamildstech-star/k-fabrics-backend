@@ -10,6 +10,7 @@ use App\Jobs\SendOrderConfirmationWhatsApp;
 use App\Jobs\SendOrderReceipt;
 use App\Models\Order;
 use App\Models\ProductVariant;
+use App\Services\CheckoutDelivery;
 use App\Services\CheckoutPricing;
 use App\Services\Money;
 use App\Services\OrderReceipt;
@@ -33,7 +34,7 @@ class OrderController extends Controller
         return response()->json(['data' => $pricing->publicQuote($pricing->calculate($request->validated()))]);
     }
 
-    public function store(CreateOrderRequest $request, CheckoutPricing $pricing, OtpService $otp, OrderTracking $tracking): JsonResponse
+    public function store(CreateOrderRequest $request, CheckoutPricing $pricing, OtpService $otp, OrderTracking $tracking, CheckoutDelivery $delivery): JsonResponse
     {
         $input = $request->validated();
         $user = $request->hasSession() ? $request->user('web') : null;
@@ -55,6 +56,10 @@ class OrderController extends Controller
         if ($order = $this->previousOrder($keyHash, $checkoutHash)) {
             return $this->orderResponse($order, $pricing, $tracking, false);
         }
+
+        // Use the canonical operational label on new orders, without blocking a matching
+        // retry of an existing order if the published coverage has changed since creation.
+        $input['city'] = $delivery->canonicalCity($input['city']);
 
         $tailoring = $pricing->hasTailoring($input);
         $available = collect($pricing->paymentOptions($tailoring))->firstWhere('id', $input['payment_method']);

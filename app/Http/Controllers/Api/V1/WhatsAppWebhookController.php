@@ -89,7 +89,7 @@ class WhatsAppWebhookController extends Controller
                 if ($parts[1] === 'confirm') {
                     $lifecycle->confirm($order, 'whatsapp_bot');
                 } else {
-                    $lifecycle->cancel($order, 'Customer canceled via WhatsApp confirmation', 'whatsapp_bot');
+                    $lifecycle->cancel($order, OrderLifecycle::WHATSAPP_CANCEL_REASON, 'whatsapp_bot');
                 }
             });
         } catch (ValidationException) {

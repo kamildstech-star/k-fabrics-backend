@@ -416,6 +416,22 @@
             </div>
 
             @foreach($stitchingRequests as $idx => $stitching)
+                @php
+                    $sample = $stitching->measurement_method === 'sample';
+                    $deliveryMethod = match ($stitching->fabric_delivery_method) {
+                        'courier_by_customer' => 'Customer sends by courier',
+                        'rider_pickup' => 'Rider pickup (legacy booking)',
+                        'shop_dropoff' => 'Shop drop-off (legacy booking)',
+                        default => $stitching->request_type === 'custom_fitting' ? 'Atelier garment' : 'Not recorded',
+                    };
+                    $measurementMethod = match ($stitching->measurement_method) {
+                        'sample' => 'Physical fitting sample',
+                        'manual' => 'Recorded measurements',
+                        default => 'Not recorded',
+                    };
+                    $m = $sample ? null : $stitching->orderMeasurement();
+                    $unit = $m?->unit ?: 'inches';
+                @endphp
                 <div class="tailoring-card {{ $idx > 0 ? 'page-break' : '' }}">
                     <div class="tailoring-header">
                         <div>
@@ -427,11 +443,9 @@
                             </div>
                         </div>
                         <div style="text-align: right; font-size: 11px;">
-                            <span style="font-weight: 700;">Service:</span> {{ $stitching->stitchingService->name ?? 'Three-Piece Finishing' }}<br>
-                            <span style="color: #6B6B6B;">Delivery: {{ ucwords(str_replace('_', ' ', $stitching->fabric_delivery_method)) }}</span>
-                            @if($stitching->measurement_method === 'sample')
-                                <strong>Physical fitting sample {{ $stitching->sample_received_at ? 'received' : 'required before cutting' }}</strong>
-                            @endif
+                            <span style="font-weight: 700;">Service:</span> {{ $stitching->stitchingService->name ?? ($stitching->request_type === 'custom_fitting' ? 'Custom garment fitting' : 'Not recorded') }}<br>
+                            <span style="color: #6B6B6B;">Fabric handover: {{ $deliveryMethod }}</span><br>
+                            <span style="color: #6B6B6B;">Measurement method: {{ $measurementMethod }}</span>
                         </div>
                     </div>
 
@@ -452,12 +466,18 @@
                     </div>
 
                     <!-- Measurements Table -->
-                    @php
-                        $m = $stitching->orderMeasurement();
-                        $unit = $m ? ($m->unit ?: 'inches') : 'inches';
-                    @endphp
-
-                    @if($m)
+                    @if($sample)
+                        <div style="padding: 12px; background: #FFF9E6; border: 1px solid #FFE58F; font-size: 11px; color: #876800; margin-bottom: 14px;">
+                            @if($stitching->sample_received_at)
+                                <strong>Physical fitting sample received:</strong>
+                                {{ $stitching->sample_received_at->copy()->timezone('Asia/Karachi')->format('d M Y, g:i A') }} (Pakistan time).
+                                Use the received fitting sample to confirm measurements.
+                            @else
+                                <strong>Physical fitting sample required before cutting.</strong>
+                                The sample has not been marked as received.
+                            @endif
+                        </div>
+                    @elseif($m)
                         <table class="measurement-table">
                             <thead>
                                 <tr>
@@ -505,7 +525,7 @@
                         </table>
                     @else
                         <div style="padding: 12px; background: #FFF9E6; border: 1px solid #FFE58F; font-size: 11px; color: #876800; margin-bottom: 14px;">
-                            <strong>Note:</strong> Customer opted for physical sample suit pickup. Duplicate dimensions from rider-collected garment.
+                            <strong>Measurements unavailable.</strong> Check the booking with the atelier before cutting. Do not assume a physical sample was requested.
                         </div>
                     @endif
 

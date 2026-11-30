@@ -10,6 +10,7 @@ use Filament\Forms\Set;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
 
 class CategoryResource extends Resource
@@ -54,6 +55,7 @@ class CategoryResource extends Resource
                             ->maxLength(500),
                         Forms\Components\Toggle::make('is_active')
                             ->label('Active on Storefront')
+                            ->helperText('Archive every live product in this category and its descendants before deactivating it.')
                             ->default(true)
                             ->required(),
                     ])->columns(2),
@@ -80,8 +82,9 @@ class CategoryResource extends Resource
                 Tables\Columns\ImageColumn::make('image_url')
                     ->label('Thumbnail')
                     ->circular(),
-                Tables\Columns\ToggleColumn::make('is_active')
-                    ->label('Active'),
+                Tables\Columns\IconColumn::make('is_active')
+                    ->label('Active')
+                    ->boolean(),
                 Tables\Columns\TextColumn::make('products_count')
                     ->counts('products')
                     ->label('Products')
@@ -98,13 +101,17 @@ class CategoryResource extends Resource
             ])
             ->actions([
                 Tables\Actions\EditAction::make(),
-                Tables\Actions\DeleteAction::make(),
-            ])
-            ->bulkActions([
-                Tables\Actions\BulkActionGroup::make([
-                    Tables\Actions\DeleteBulkAction::make(),
-                ]),
             ]);
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        return false;
+    }
+
+    public static function canDeleteAny(): bool
+    {
+        return false;
     }
 
     public static function getRelations(): array

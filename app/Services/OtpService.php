@@ -14,8 +14,17 @@ class OtpService
 {
     public function normalizePhone(string $phone): string
     {
+        $phone = strtr($phone, [
+            '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+            '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        ]);
         $cleaned = preg_replace('/[^0-9]/', '', $phone);
 
+        if (str_starts_with($cleaned, '0092') && strlen($cleaned) === 14) {
+            return '0'.substr($cleaned, 4);
+        }
         if (str_starts_with($cleaned, '92') && strlen($cleaned) === 12) {
             return '0'.substr($cleaned, 2);
         }

@@ -39,6 +39,7 @@ class OrderReceipt
             'payment_method' => $order->payment_method,
             'payment_status' => $order->payment_status,
             'order_status' => $order->order_status,
+            ...CustomerOrderStatus::details($order),
         ];
     }
 }
