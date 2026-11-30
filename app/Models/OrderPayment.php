@@ -7,7 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class OrderPayment extends Model
 {
-    protected $fillable = ['order_id', 'recorded_by', 'kind', 'amount_minor', 'reference', 'received_at'];
+    protected $fillable = ['order_id', 'recorded_by', 'kind', 'amount_minor', 'reference', 'received_at',
+        'courier_name', 'courier_consignment', 'courier_batch_reference'];
 
     protected function casts(): array
     {

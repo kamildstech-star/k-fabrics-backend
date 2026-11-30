@@ -73,6 +73,7 @@ class CheckoutPricing
     {
         if ($order->payment_method !== 'bank_transfer'
             || $order->payment_status === 'refunded'
+            || $order->rto_state !== null
             || in_array($order->order_status, ['cancelled', 'returned'], true)) {
             return null;
         }
@@ -178,6 +179,11 @@ class CheckoutPricing
         }
         $shipping = $subtotal >= (int) config('checkout.free_shipping_at_minor') ? 0 : (int) config('checkout.shipping_fee_minor');
         $total = $subtotal - $discount + $shipping;
+        if ($total <= 0) {
+            throw ValidationException::withMessages([
+                $coupon ? 'coupon_code' : 'items' => 'A positive order total is required. Remove the promo code or contact the store for help.',
+            ]);
+        }
         if ($total > 9_999_999_999 || $subtotal > 9_999_999_999) {
             throw ValidationException::withMessages(['items' => 'This cart exceeds the maximum order total.']);
         }

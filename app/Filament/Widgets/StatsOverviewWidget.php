@@ -11,6 +11,11 @@ use Filament\Widgets\StatsOverviewWidget\Stat;
 
 class StatsOverviewWidget extends BaseWidget
 {
+    public static function canView(): bool
+    {
+        return auth()->user()?->isStoreOwner() === true;
+    }
+
     protected static ?int $sort = 1;
 
     protected function getStats(): array

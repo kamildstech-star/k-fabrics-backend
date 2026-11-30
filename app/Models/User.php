@@ -36,6 +36,9 @@ class User extends Authenticatable implements FilamentUser
     protected $hidden = [
         'password',
         'remember_token',
+        'staff_mfa_secret',
+        'staff_mfa_version',
+        'staff_mfa_last_step',
     ];
 
     /**
@@ -48,6 +51,8 @@ class User extends Authenticatable implements FilamentUser
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'staff_mfa_secret' => 'encrypted',
+            'staff_mfa_last_step' => 'integer',
         ];
     }
 
@@ -56,7 +61,27 @@ class User extends Authenticatable implements FilamentUser
      */
     public function canAccessPanel(Panel $panel): bool
     {
-        return $this->role === 'admin';
+        return $panel->getId() === 'admin' && $this->isStaff();
+    }
+
+    public function isStaff(): bool
+    {
+        return $this->role === 'admin' && in_array($this->staff_scope, [null, 'fulfillment'], true);
+    }
+
+    public function isFulfillmentStaff(): bool
+    {
+        return $this->role === 'admin' && $this->staff_scope === 'fulfillment';
+    }
+
+    public function isStoreOwner(): bool
+    {
+        return $this->role === 'admin' && $this->staff_scope === null;
+    }
+
+    public function canManagePayments(): bool
+    {
+        return $this->isStoreOwner();
     }
 
     /**

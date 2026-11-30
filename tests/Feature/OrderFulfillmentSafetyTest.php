@@ -59,7 +59,9 @@ class OrderFulfillmentSafetyTest extends TestCase
 
         $lifecycle = app(OrderLifecycle::class);
         $lifecycle->confirm($confirmed, 'manual_call');
-        $lifecycle->recordPayment($partlyPaid, 'receipt', '50.00', 'test-partial', now(), User::factory()->create(['role' => 'admin']));
+        // A preexisting partial receipt from before COD was consignment-based.
+        $partlyPaid->payments()->create(['kind' => 'receipt', 'amount_minor' => 5000, 'reference' => 'test-partial', 'received_at' => now()]);
+        $partlyPaid->update(['cod_confirmation_expires_at' => null]);
         $this->assertNull($confirmed->fresh()->cod_confirmation_expires_at);
         $this->assertNull($partlyPaid->fresh()->cod_confirmation_expires_at);
 
@@ -172,7 +174,7 @@ class OrderFulfillmentSafetyTest extends TestCase
         $free->update(['total_amount' => '0.00']);
 
         $flow = app(OrderLifecycle::class);
-        $flow->recordPayment($paid, 'receipt', '50.00', 'fixture-prior-partial-receipt', now(), null);
+        $paid->payments()->create(['kind' => 'receipt', 'amount_minor' => 5000, 'reference' => 'fixture-prior-partial-receipt', 'received_at' => now()]);
         // Ensure that even a stale deadline cannot cause release for excluded orders.
         $paid->update(['cod_confirmation_expires_at' => $deadline]);
         $bank->update(['cod_confirmation_expires_at' => $deadline]);
@@ -254,6 +256,71 @@ class OrderFulfillmentSafetyTest extends TestCase
 
         $this->assertValidationField('tracking_number', fn () => $flow->updateDetails($saved, ['tracking_number' => null]));
         $this->assertSame('PK-12345/7', $saved->fresh()->tracking_number);
+    }
+
+    public function test_courier_returns_only_restock_after_inspection_and_status_is_private_redacted(): void
+    {
+        $variant = $this->variant();
+        $order = $this->place($variant);
+        $staff = User::factory()->create(['role' => 'admin']);
+        $flow = app(OrderLifecycle::class);
+        $flow->confirm($order, 'manual_call', $staff);
+        $flow->advanceOrder($order, 'packed', $staff);
+        $flow->updateDetails($order, ['courier_name' => 'Test Courier', 'tracking_number' => 'RTO-123'], $staff);
+        $flow->advanceOrder($order, 'shipped', $staff);
+        $item = $order->items()->firstOrFail();
+        $this->assertValidationField('rto_state', fn () => $flow->updateCourierReturn($order, 'inspected', [$item->id => 1], 'Too early', $staff));
+        $flow->updateCourierReturn($order, 'in_transit', [], 'Undeliverable fixture', $staff);
+        $this->assertValidationField('order_status', fn () => $flow->advanceOrder($order, 'delivered', $staff));
+        $flow->updateCourierReturn($order, 'received', [], 'Physical receipt fixture', $staff);
+        $this->assertSame(19, $variant->fresh()->stock_quantity);
+        $this->assertValidationField('rto_state', fn () => $flow->updateCourierReturn($order, 'inspected', [$item->id => 2], 'Too many', $staff));
+        $flow->updateCourierReturn($order, 'inspected', [$item->id => 1], 'Sellable only', $staff);
+        $flow->updateCourierReturn($order, 'inspected', [$item->id => 1], 'Test duplicate', $staff);
+        $this->assertSame(20, $variant->fresh()->stock_quantity);
+        $this->assertSame(3, $order->shipmentEvents()->whereIn('event', ['rto_in_transit', 'rto_received', 'rto_inspected'])->count());
+        $this->assertDatabaseCount('catalog_stock_adjustments', 1);
+        $this->assertValidationField('amount', fn () => $flow->recordPayment($order, 'receipt', '100.00', 'rto-receipt', now(), $staff, 'batch'));
+        $this->postJson('/api/v1/orders/track', [
+            'order_number' => $order->order_number,
+            'tracking_token' => app(\App\Services\OrderTracking::class)->token($order),
+        ])->assertOk()->assertJsonPath('data.rto_state', 'inspected')->assertJsonPath('data.cod_settlement_pending', false)
+            ->assertJsonMissingPath('data.shipment_events')->assertDontSee('Sellable only');
+    }
+
+    public function test_unsettled_delivery_is_distinct_from_courier_receipt_and_batch_is_consignment_scoped(): void
+    {
+        $variant = $this->variant();
+        $staff = User::factory()->create(['role' => 'admin']);
+        $flow = app(OrderLifecycle::class);
+        foreach (['SET-123', 'SET-456'] as $consignment) {
+            $order = $this->place($variant);
+            $total = (string) $order->total_amount;
+            $flow->confirm($order, 'manual_call', $staff);
+            $flow->advanceOrder($order, 'packed', $staff);
+            $flow->updateDetails($order, ['courier_name' => 'Test Courier', 'tracking_number' => $consignment], $staff);
+            $flow->advanceOrder($order, 'shipped', $staff);
+            $this->assertValidationField('amount', fn () => $flow->recordPayment($order, 'receipt', $total, $consignment.'-payment', now(), $staff, 'Shared batch'));
+            $flow->advanceOrder($order, 'delivered', $staff);
+            $this->assertSame('pending', $order->fresh()->payment_status);
+            $this->assertValidationField('courier_batch_reference', fn () => $flow->recordPayment($order, 'receipt', $total, $consignment.'-payment', now(), $staff));
+            $entry = $flow->recordPayment($order, 'receipt', $total, $consignment.'-payment', now(), $staff, 'Shared batch');
+            $replayed = $flow->recordPayment($order, 'receipt', $total, $consignment.'-payment', now(), $staff, 'Shared batch');
+            $this->assertSame($entry->id, $replayed->id);
+            $this->assertSame($consignment, $entry->courier_consignment);
+            $this->assertSame('paid', $order->fresh()->payment_status);
+            $this->assertValidationField('tracking_number', fn () => $flow->updateDetails($order, ['tracking_number' => 'UNLINKED'], $staff));
+        }
+        $another = $this->place($variant);
+        $flow->confirm($another, 'manual_call', $staff);
+        $flow->advanceOrder($another, 'packed', $staff);
+        $flow->updateDetails($another, ['courier_name' => 'test courier', 'tracking_number' => 'set-123'], $staff);
+        $flow->advanceOrder($another, 'shipped', $staff);
+        $flow->advanceOrder($another, 'delivered', $staff);
+        $this->assertValidationField('tracking_number', fn () => $flow->recordPayment(
+            $another, 'receipt', (string) $another->total_amount, 'different-payment', now(), $staff, 'Shared batch'
+        ));
+        $this->assertDatabaseCount('order_payments', 2);
     }
 
     public function test_staff_can_open_pending_cod_work_tab_and_see_a_deadline(): void

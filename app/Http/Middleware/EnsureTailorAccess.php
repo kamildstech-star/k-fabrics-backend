@@ -18,7 +18,7 @@ class EnsureTailorAccess
                 : redirect()->guest(route('filament.admin.auth.login'));
         }
 
-        abort_unless($user->role === 'admin', 403);
+        abort_unless($user->isStoreOwner(), 403);
 
         $response = $next($request);
         $response->headers->set('Cache-Control', 'private, no-store');

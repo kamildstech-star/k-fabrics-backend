@@ -48,6 +48,7 @@ Route::prefix('v1')->group(function () {
     Route::post('/orders/track', OrderTrackingController::class)->middleware('throttle:10,1,order-track');
     Route::post('/orders/receipt', OrderReceiptController::class)->middleware('throttle:10,1,order-receipt');
     Route::post('/orders/returns/request', [OrderReturnController::class, 'store'])->middleware('throttle:6,1,order-return');
+    Route::post('/orders/returns/options', [OrderReturnController::class, 'options'])->middleware('throttle:10,1,order-return-options');
     Route::post('/orders/returns/status', [OrderReturnController::class, 'status'])->middleware('throttle:10,1,order-return-status');
     Route::match(['get', 'post'], '/webhooks/whatsapp', [WhatsAppWebhookController::class, 'handle']);
 

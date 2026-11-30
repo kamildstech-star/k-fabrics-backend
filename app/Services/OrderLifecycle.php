@@ -6,9 +6,11 @@ use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\OrderPayment;
 use App\Models\ProductVariant;
+use App\Models\ReturnCase;
 use App\Models\StitchingRequest;
 use App\Models\User;
 use Carbon\CarbonInterface;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -32,9 +34,9 @@ class OrderLifecycle
             - (int) $order->payments()->where('kind', 'refund')->sum('amount_minor');
     }
 
-    public function confirm(Order $order, string $channel): Order
+    public function confirm(Order $order, string $channel, ?User $operator = null): Order
     {
-        $confirmed = DB::transaction(function () use ($order, $channel): ?Order {
+        $confirmed = DB::transaction(function () use ($order, $channel, $operator): ?Order {
             $locked = $this->lock($order);
             if ($locked->order_status === 'confirmed') {
                 return $locked;
@@ -61,6 +63,8 @@ class OrderLifecycle
                 'cod_confirmation_expires_at' => null,
             ]);
 
+            $this->shipmentEvent($locked, 'order_confirmed', $operator, ['channel' => $channel]);
+
             return $locked;
         }, 3);
 
@@ -73,9 +77,9 @@ class OrderLifecycle
         return $confirmed;
     }
 
-    public function cancel(Order $order, string $reason, string $channel): Order
+    public function cancel(Order $order, string $reason, string $channel, ?User $operator = null): Order
     {
-        return DB::transaction(function () use ($order, $reason, $channel): Order {
+        return DB::transaction(function () use ($order, $reason, $channel, $operator): Order {
             $locked = $this->lock($order);
             if ($locked->order_status === 'cancelled') {
                 return $locked;
@@ -88,7 +92,10 @@ class OrderLifecycle
                 $this->invalid('order_status', 'This order is no longer awaiting WhatsApp confirmation.');
             }
 
-            return $this->cancelAndRelease($locked, $reason);
+            $cancelled = $this->cancelAndRelease($locked, $reason);
+            $this->shipmentEvent($locked, 'order_cancelled', $operator, ['channel' => $channel, 'note' => $reason]);
+
+            return $cancelled;
         }, 3);
     }
 
@@ -168,14 +175,21 @@ class OrderLifecycle
         return $locked;
     }
 
-    public function updateDetails(Order $order, array $details): Order
+    public function updateDetails(Order $order, array $details, ?User $operator = null): Order
     {
-        return DB::transaction(function () use ($order, $details): Order {
+        return DB::transaction(function () use ($order, $details, $operator): Order {
             $locked = $this->lock($order);
             $allowed = Arr::only($details, [
                 'customer_name', 'customer_email', 'city', 'shipping_address', 'notes', 'courier_name', 'tracking_number',
             ]);
             $hasShipped = in_array($locked->order_status, ['shipped', 'delivered', 'returned'], true);
+            if ($hasShipped) {
+                foreach (['customer_name', 'customer_email', 'city', 'shipping_address'] as $field) {
+                    if (array_key_exists($field, $allowed) && $allowed[$field] !== $locked->getAttribute($field)) {
+                        $this->invalid($field, 'Recipient and address cannot be changed after dispatch.');
+                    }
+                }
+            }
             foreach (['courier_name', 'tracking_number'] as $field) {
                 if (! array_key_exists($field, $allowed)) {
                     continue;
@@ -190,10 +204,19 @@ class OrderLifecycle
                 if ($hasShipped && $allowed[$field] === $previous) {
                     continue;
                 }
+                if ($hasShipped && ($locked->rto_state !== null
+                    || $locked->payments()->whereNotNull('courier_consignment')->exists())) {
+                    $this->invalid($field, 'Courier details cannot change after a courier return or recorded settlement.');
+                }
                 $required = $hasShipped && filled($previous);
                 $this->validateShipmentField($field, $allowed[$field], $required);
             }
-            $locked->update($allowed);
+            $locked->fill($allowed);
+            $changed = array_keys($locked->getDirty());
+            $locked->save();
+            if ($changed !== []) {
+                $this->shipmentEvent($locked, 'order_details_updated', $operator, ['fields' => $changed]);
+            }
 
             return $locked;
         }, 3);
@@ -211,9 +234,9 @@ class OrderLifecycle
         ])->validate();
     }
 
-    public function advanceOrder(Order $order, string $status): Order
+    public function advanceOrder(Order $order, string $status, ?User $operator = null): Order
     {
-        return DB::transaction(function () use ($order, $status): Order {
+        return DB::transaction(function () use ($order, $status, $operator): Order {
             $locked = $this->lock($order);
             if ($locked->order_status === $status) {
                 return $locked;
@@ -222,8 +245,7 @@ class OrderLifecycle
                 'confirmed' => ['stitching', 'packed'],
                 'stitching' => ['packed'],
                 'packed' => ['shipped'],
-                'shipped' => ['delivered', 'returned'],
-                'delivered' => ['returned'],
+                'shipped' => $locked->rto_state === null ? ['delivered'] : [],
             ];
             if (! in_array($status, $allowed[$locked->order_status] ?? [], true)) {
                 $this->invalid('order_status', 'This order cannot move directly to that status.');
@@ -243,10 +265,75 @@ class OrderLifecycle
                 $this->validateShipmentField('courier_name', $locked->courier_name, true);
                 $this->validateShipmentField('tracking_number', $locked->tracking_number, true);
             }
+            $previous = $locked->order_status;
             $locked->update(['order_status' => $status]);
+            $this->shipmentEvent($locked, 'fulfillment_status_updated', $operator, ['from' => $previous, 'to' => $status]);
 
             return $locked;
         }, 3);
+    }
+
+    public function updateCourierReturn(Order $order, string $next, array $restock, string $note, User $operator): Order
+    {
+        abort_unless($operator->canManagePayments() || $operator->isFulfillmentStaff(), 403);
+        abort_if($next === 'inspected' && ! $operator->canManagePayments(), 403);
+
+        return DB::transaction(function () use ($order, $next, $restock, $note, $operator): Order {
+            $locked = $this->lock($order);
+            if ($locked->rto_state === $next) {
+                return $locked;
+            }
+            $allowed = match ($locked->rto_state) {
+                null => 'in_transit',
+                'in_transit' => 'received',
+                'received' => 'inspected',
+                default => null,
+            };
+            if ($locked->order_status !== 'shipped' || $allowed !== $next) {
+                $this->invalid('rto_state', 'A dispatched, undelivered parcel must be returned, received and inspected in order.');
+            }
+            if ($locked->payment_method === 'cod' && $this->received($locked) > 0) {
+                $this->invalid('rto_state', 'This COD shipment has a recorded receipt. Reconcile the payment before processing a courier return.');
+            }
+            $note = trim($note);
+            if ($note === '' || mb_strlen($note) > 255 || ($next !== 'inspected' && $restock !== [])) {
+                $this->invalid('rto_state', 'Record a reason or inspection note up to 255 characters.');
+            }
+            $byVariant = [];
+            $byLine = [];
+            foreach ($restock as $lineId => $quantity) {
+                $count = filter_var($quantity, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                $line = $locked->items()->with('variant')->find($lineId);
+                if ($count === false || ! $line || $count > min($line->quantity, $line->reserved_quantity ?? $line->quantity)) {
+                    $this->invalid('rto_state', 'Restock quantities cannot exceed the original reserved order line.');
+                }
+                if ($count === 0) {
+                    continue;
+                }
+                if (! $line->variant || $line->variant->size === 'Custom' || $line->size === 'Custom') {
+                    $this->invalid('rto_state', 'Only inspected ready-to-wear stock can be added back.');
+                }
+                $byLine[$line->id] = $count;
+                $byVariant[$line->variant_id] = ($byVariant[$line->variant_id] ?? 0) + $count;
+            }
+            ksort($byVariant);
+            foreach ($byVariant as $variantId => $count) {
+                app(CatalogStock::class)->adjust(
+                    ProductVariant::query()->findOrFail($variantId), $count, 'Courier return '.$locked->order_number, $operator
+                );
+            }
+            $locked->forceFill(['rto_state' => $next])->save();
+            $this->shipmentEvent($locked, 'rto_'.$next, $operator, [
+                'note' => $note, 'restocked_by_order_item' => $byLine,
+            ]);
+
+            return $locked;
+        }, 3);
+    }
+
+    private function shipmentEvent(Order $order, string $event, ?User $operator, array $details = []): void
+    {
+        $order->shipmentEvents()->create(['staff_id' => $operator?->id, 'event' => $event, 'details' => $details]);
     }
 
     public function updateStitching(StitchingRequest $request, array $details): StitchingRequest
@@ -258,7 +345,7 @@ class OrderLifecycle
             $fabric = array_key_exists('fabric_received_at', $details) ? $details['fabric_received_at'] : $locked->fabric_received_at;
             $sample = array_key_exists('sample_received_at', $details) ? $details['sample_received_at'] : $locked->sample_received_at;
             $stages = ['awaiting_fabric' => 'cutting', 'cutting' => 'stitching', 'stitching' => 'finishing', 'finishing' => 'ready'];
-            if (in_array($order->order_status, ['cancelled', 'returned'], true)) {
+            if ($order->rto_state !== null || in_array($order->order_status, ['cancelled', 'returned'], true)) {
                 $this->invalid('status', 'This order is no longer active.');
             }
             if ($locked->measurement_method === 'sample' && $status !== 'awaiting_fabric' && ! $sample) {
@@ -285,53 +372,99 @@ class OrderLifecycle
         }, 3);
     }
 
-    public function recordPayment(Order $order, string $kind, string $amount, string $reference, CarbonInterface $receivedAt, ?User $operator): OrderPayment
+    public function recordPayment(Order $order, string $kind, string $amount, string $reference, CarbonInterface $receivedAt, ?User $operator, ?string $courierBatch = null): OrderPayment
     {
-        return DB::transaction(function () use ($order, $kind, $amount, $reference, $receivedAt, $operator): OrderPayment {
-            $locked = $this->lock($order);
-            if (! in_array($kind, ['receipt', 'refund'], true) || ! preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', $amount)) {
-                $this->invalid('amount', 'Enter a valid PKR amount.');
-            }
-            $amountMinor = Money::minor($amount);
-            $reference = trim($reference);
-            if ($reference === '' || mb_strlen($reference) > 120) {
-                $this->invalid('reference', 'Provide the payment processor, bank, or manual cash reference.');
-            }
-            if ($payment = OrderPayment::query()->where('reference', $reference)->first()) {
-                if ((int) $payment->order_id === (int) $locked->id && $payment->amount_minor === $amountMinor && $payment->kind === $kind) {
-                    return $payment;
-                }
-                $this->invalid('reference', 'That reference is already used by another payment.');
-            }
-            $current = $this->received($locked);
-            $total = Money::minor($locked->total_amount);
-            if ($amountMinor <= 0 || $receivedAt->isFuture()) {
-                $this->invalid('amount', 'Record a positive amount and an actual transaction date.');
-            }
-            if ($kind === 'receipt' && (in_array($locked->order_status, ['cancelled', 'returned'], true) || $current + $amountMinor > $total)) {
-                $this->invalid('amount', 'The amount exceeds the balance or the order is no longer payable.');
-            }
-            if ($kind === 'refund' && (! in_array($locked->order_status, ['cancelled', 'returned'], true) || $amountMinor > $current)) {
-                $this->invalid('amount', 'Refunds require a cancelled or returned order and cannot exceed verified receipts.');
-            }
-            $payment = $locked->payments()->create([
-                'recorded_by' => $operator?->id, 'kind' => $kind, 'amount_minor' => $amountMinor,
-                'reference' => $reference, 'received_at' => $receivedAt,
-            ]);
-            $net = $current + ($kind === 'receipt' ? $amountMinor : -$amountMinor);
-            $locked->update([
-                'payment_status' => match (true) {
-                    $kind === 'refund' && $net === 0 => 'refunded',
-                    $net >= $total => 'paid',
-                    default => 'pending',
-                },
-                // Any verified receipt moves the order to staff review rather
-                // than automatic expiry, even if it is only a partial amount.
-                ...($kind === 'receipt' ? ['cod_confirmation_expires_at' => null] : []),
-            ]);
+        abort_if($operator !== null && ! $operator->canManagePayments(), 403);
 
-            return $payment;
-        }, 3);
+        try {
+            return DB::transaction(function () use ($order, $kind, $amount, $reference, $receivedAt, $operator, $courierBatch): OrderPayment {
+                $locked = $this->lock($order);
+                if (! in_array($kind, ['receipt', 'refund'], true) || ! preg_match('/^\d{1,8}(?:\.\d{1,2})?$/D', $amount)) {
+                    $this->invalid('amount', 'Enter a valid PKR amount.');
+                }
+                $amountMinor = Money::minor($amount);
+                $reference = trim($reference);
+                if ($reference === '' || mb_strlen($reference) > 120) {
+                    $this->invalid('reference', 'Provide the payment processor, bank, or manual cash reference.');
+                }
+                $courierBatch = $courierBatch === null ? null : trim($courierBatch);
+                if ($payment = OrderPayment::query()->where('reference', $reference)->first()) {
+                    if ((int) $payment->order_id === (int) $locked->id && $payment->amount_minor === $amountMinor && $payment->kind === $kind
+                        && $payment->courier_batch_reference === $courierBatch) {
+                        return $payment;
+                    }
+                    $this->invalid('reference', 'That reference is already used by another payment.');
+                }
+                $gross = (int) $locked->payments()->where('kind', 'receipt')->sum('amount_minor');
+                $refunded = (int) $locked->payments()->where('kind', 'refund')->sum('amount_minor');
+                $net = $gross - $refunded;
+                $total = Money::minor($locked->total_amount);
+                $courierSettlement = $kind === 'receipt' && $locked->payment_method === 'cod';
+                if ($amountMinor <= 0 || $receivedAt->isFuture()) {
+                    $this->invalid('amount', 'Record a positive amount and an actual transaction date.');
+                }
+                if ($courierSettlement) {
+                    if ($locked->order_status !== 'delivered' || $locked->rto_state !== null) {
+                        $this->invalid('amount', 'Record COD remittance only for a delivered consignment.');
+                    }
+                    $this->validateShipmentField('courier_name', $locked->courier_name, true);
+                    $this->validateShipmentField('tracking_number', $locked->tracking_number, true);
+                    if (! filled($courierBatch) || mb_strlen($courierBatch) > 120) {
+                        $this->invalid('courier_batch_reference', 'Enter the courier settlement statement or batch reference.');
+                    }
+                    $key = hash('sha256', mb_strtolower(trim($locked->courier_name))."\n".strtoupper(trim($locked->tracking_number)));
+                    if (Order::query()->where('cod_settlement_key', $key)->whereKeyNot($locked->getKey())->exists()) {
+                        $this->invalid('tracking_number', 'This courier consignment was already used to settle another order.');
+                    }
+                    $locked->forceFill(['cod_settlement_key' => $key])->save();
+                } elseif ($courierBatch !== null) {
+                    $this->invalid('courier_batch_reference', 'A courier settlement batch applies only to COD receipts.');
+                }
+                if ($kind === 'receipt' && (in_array($locked->order_status, ['cancelled', 'returned'], true)
+                    || $locked->rto_state !== null || $gross + $amountMinor > $total)) {
+                    $this->invalid('amount', 'The amount exceeds the balance or the order is no longer payable.');
+                }
+                if ($kind === 'refund') {
+                    $isFullOrderRefund = in_array($locked->order_status, ['cancelled', 'returned'], true) || $locked->rto_state === 'inspected';
+                    $authorized = $isFullOrderRefund ? $gross : ReturnCase::refundAuthorizationFor($locked);
+                    if ($amountMinor > $net || $refunded + $amountMinor > $authorized) {
+                        $this->invalid('amount', 'Record a refund only against verified receipts and an eligible cancellation, inspected courier return or approved customer return.');
+                    }
+                }
+                $payment = $locked->payments()->create([
+                    'recorded_by' => $operator?->id, 'kind' => $kind, 'amount_minor' => $amountMinor,
+                    'reference' => $reference, 'received_at' => $receivedAt,
+                    'courier_name' => $courierSettlement ? $locked->courier_name : null,
+                    'courier_consignment' => $courierSettlement ? $locked->tracking_number : null,
+                    'courier_batch_reference' => $courierBatch,
+                ]);
+                $grossAfter = $gross + ($kind === 'receipt' ? $amountMinor : 0);
+                $netAfter = $net + ($kind === 'receipt' ? $amountMinor : -$amountMinor);
+                $locked->update([
+                    'payment_status' => match (true) {
+                        $kind === 'refund' && $netAfter === 0 => 'refunded',
+                        $grossAfter >= $total => 'paid',
+                        default => 'pending',
+                    },
+                    // Any verified receipt moves the order to staff review rather
+                    // than automatic expiry, even if it is only a partial amount.
+                    ...($kind === 'receipt' ? ['cod_confirmation_expires_at' => null] : []),
+                ]);
+
+                return $payment;
+            }, 3);
+        } catch (UniqueConstraintViolationException) {
+            $existing = OrderPayment::query()->where('reference', trim($reference))->first();
+            $batch = $courierBatch === null ? null : trim($courierBatch);
+            if ($existing
+                && (int) $existing->order_id === (int) $order->getKey()
+                && $existing->amount_minor === Money::minor($amount)
+                && $existing->kind === $kind
+                && $existing->courier_batch_reference === $batch) {
+                return $existing;
+            }
+            $this->invalid('reference', 'That payment reference or courier consignment is already recorded.');
+        }
     }
 
     private function lock(Order $order): Order

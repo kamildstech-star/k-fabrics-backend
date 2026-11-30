@@ -1,0 +1,13 @@
+# Ready-to-wear COD pilot: staging checklist
+
+Use a staging app, isolated database and synthetic data. Keep OTP, WhatsApp and outgoing mail disabled or sandboxed. No real courier shipment, contact, bank charge or refund is needed for rehearsal.
+
+1. Confirm a database backup can be restored into isolation. Apply backend migrations before publishing the storefront. Confirm the Laravel scheduler runs and monitor its last successful run; check HTTPS, secure cookies, CORS/Sanctum origins, private persistent uploads and the application health route. Run administrative MFA enrollment and confirm both an owner and a fulfillment operator can sign in.
+2. Purchase two ready-to-wear items through mobile checkout, first in English then in Urdu. Verify the selected saved address changes the recipient, phone, street and city together. Test an out-of-coverage saved address. Verify the displayed PKR total and confirm a full discount with free shipping does not reserve stock.
+3. For one order, confirm and pack, save a synthetic courier and consignment, dispatch, then mark delivered. Confirm it remains in **Delivered COD awaiting settlement** until an owner records the matching statement, consignment, reference and amount. The fulfillment operator must not see or execute the financial action.
+4. For another order, mark an undelivered dispatch as returning, receive the parcel, then inspect. Simulate one sellable item and one damaged item. Only the sellable unit should return to stock, once. The customer should see an undelivered status, not a delivery or a new cash amount due.
+5. For a delivered multi-item order, submit a customer case for one item; receive and inspect it. Verify the ledger accepts only the authorized refund against verified receipts, after actual payment was recorded in the fixture. Check that an exchange cannot close without its actual replacement reference and that private notes and payment references stay off the public/storefront views.
+6. Simulate a pending COD hold expiring and run the scheduler. Confirm stock and a coupon use are released once, including after a repeated job or late confirmation.
+7. Test with real catalog content before opening orders: photos, correct garment sizes, stock, verified delivery coverage, support contacts and return instructions. Check iPhone Safari as well as a narrow Android viewport. Keep tailored/bank checkout off until verified separately.
+
+If staging uncovers legacy `returned` orders, past receipts without consignments, or zero-total pending orders, reconcile them with source records rather than guessing or backfilling.
