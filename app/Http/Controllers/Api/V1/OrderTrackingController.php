@@ -27,6 +27,7 @@ class OrderTrackingController extends Controller
         return response()->json(['data' => [
             'order_number' => $order->order_number,
             'order_status' => $order->order_status,
+            'payment_method' => $order->payment_method,
             'payment_status' => $order->payment_status,
             'bank_balance' => $pricing->paymentProgress($order),
             'courier_name' => $order->courier_name,

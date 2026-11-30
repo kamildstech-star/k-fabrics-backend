@@ -6,6 +6,7 @@ use App\Filament\Resources\OrderResource\Pages;
 use App\Filament\Resources\OrderResource\RelationManagers\ItemsRelationManager;
 use App\Filament\Resources\OrderResource\RelationManagers\PaymentsRelationManager;
 use App\Filament\Resources\OrderResource\RelationManagers\StitchingRequestsRelationManager;
+use App\Filament\Resources\OrderResource\RelationManagers\ShipmentEventsRelationManager;
 use App\Models\Order;
 use App\Services\Money;
 use App\Services\OrderLifecycle;
@@ -46,19 +47,23 @@ class OrderResource extends Resource
                                     ->placeholder('Guest Order')
                                     ->disabled(),
                                 Forms\Components\TextInput::make('customer_name')
+                                    ->disabled(fn (?Order $record): bool => in_array($record?->order_status, ['shipped', 'delivered', 'returned'], true))
                                     ->required(),
                                 Forms\Components\TextInput::make('customer_phone')
                                     ->tel()
                                     ->disabled(),
                                 Forms\Components\TextInput::make('customer_email')
+                                    ->disabled(fn (?Order $record): bool => in_array($record?->order_status, ['shipped', 'delivered', 'returned'], true))
                                     ->email(),
                                 Forms\Components\TextInput::make('city')
+                                    ->disabled(fn (?Order $record): bool => in_array($record?->order_status, ['shipped', 'delivered', 'returned'], true))
                                     ->required(),
                                 Forms\Components\Textarea::make('shipping_address')
+                                    ->disabled(fn (?Order $record): bool => in_array($record?->order_status, ['shipped', 'delivered', 'returned'], true))
                                     ->required()
                                     ->columnSpanFull(),
                                 Forms\Components\Textarea::make('notes')
-                                    ->label('Customer / Internal Notes')
+                                    ->label('Customer notes (visible to customer)')
                                     ->columnSpanFull(),
                             ])->columns(2),
                     ])->columnSpan(['lg' => 2]),
@@ -84,6 +89,11 @@ class OrderResource extends Resource
                                         'returned' => 'Returned',
                                     ])
                                     ->required()
+                                    ->disabled(),
+                                Forms\Components\Select::make('rto_state')
+                                    ->label('Courier return')
+                                    ->options(Order::RTO_STATES)
+                                    ->visible(fn (?Order $record): bool => $record?->rto_state !== null)
                                     ->disabled(),
                                 Forms\Components\Select::make('payment_status')
                                     ->label('Payment Status')
@@ -246,6 +256,9 @@ class OrderResource extends Resource
                         default => 'heroicon-m-shield-check',
                     }),
                 Tables\Columns\TextColumn::make('order_status')->badge(),
+                Tables\Columns\TextColumn::make('rto_state')->label('Courier return')->badge()
+                    ->formatStateUsing(fn (string $state): string => Order::RTO_STATES[$state] ?? $state)
+                    ->placeholder('—')->toggleable(),
                 Tables\Columns\TextColumn::make('cod_confirmation_expires_at')
                     ->label('COD Hold Deadline (PKT)')
                     ->formatStateUsing(fn ($state): string => $state->copy()->timezone('Asia/Karachi')->format('d M, g:i A'))
@@ -272,6 +285,10 @@ class OrderResource extends Resource
                         'delivered' => 'Delivered',
                         'cancelled' => 'Cancelled',
                     ]),
+                Tables\Filters\SelectFilter::make('rto_state')->label('Courier return')->options(Order::RTO_STATES),
+                Tables\Filters\Filter::make('unsettled_cod')->label('Delivered COD awaiting settlement')
+                    ->visible(fn (): bool => auth()->user()?->canManagePayments() === true)
+                    ->query(fn ($query) => $query->where('order_status', 'delivered')->where('payment_method', 'cod')->where('payment_status', 'pending')),
                 Tables\Filters\SelectFilter::make('payment_status')
                     ->options([
                         'pending' => 'Pending',
@@ -304,7 +321,7 @@ class OrderResource extends Resource
                     ->modalDescription('Confirm only after speaking with the customer. If the stock hold has expired, the order is cancelled and the customer must place a new order.')
                     ->action(function (Order $record): void {
                         try {
-                            app(OrderLifecycle::class)->confirm($record, 'manual_call');
+                            app(OrderLifecycle::class)->confirm($record, 'manual_call', auth()->user());
                             Notification::make()->title('COD order confirmed')->success()->send();
                         } catch (ValidationException $exception) {
                             $record->refresh();
@@ -314,6 +331,7 @@ class OrderResource extends Resource
                 Tables\Actions\Action::make('printTailorSheet')
                     ->label('Tailor Sheet')
                     ->icon('heroicon-o-printer')
+                    ->visible(fn (): bool => auth()->user()?->canManagePayments() === true)
                     ->color('gray')
                     ->url(fn (Order $record) => route('admin.orders.tailor-sheet', ['order' => $record]))
                     ->openUrlInNewTab(),
@@ -327,6 +345,7 @@ class OrderResource extends Resource
         return [
             ItemsRelationManager::class,
             PaymentsRelationManager::class,
+            ShipmentEventsRelationManager::class,
             StitchingRequestsRelationManager::class,
         ];
     }

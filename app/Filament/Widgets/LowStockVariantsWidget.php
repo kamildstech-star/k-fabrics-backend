@@ -10,6 +10,11 @@ use Filament\Widgets\TableWidget as BaseWidget;
 
 class LowStockVariantsWidget extends BaseWidget
 {
+    public static function canView(): bool
+    {
+        return auth()->user()?->isStoreOwner() === true;
+    }
+
     protected static ?int $sort = 2;
 
     protected int | string | array $columnSpan = 'full';

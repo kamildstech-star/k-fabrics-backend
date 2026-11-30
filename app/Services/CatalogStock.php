@@ -12,7 +12,7 @@ class CatalogStock
 {
     public function adjust(ProductVariant $variant, int $change, string $reason, ?User $operator): CatalogStockAdjustment
     {
-        abort_unless($operator?->exists && $operator->role === 'admin', 403);
+        abort_unless($operator?->exists && $operator->isStoreOwner(), 403);
         $reason = trim($reason);
         if ($change === 0 || abs($change) > 1_000_000) {
             throw ValidationException::withMessages(['quantity_change' => 'Enter a nonzero whole number between -1,000,000 and 1,000,000.']);

@@ -68,6 +68,19 @@ class CheckoutSafetyTest extends TestCase
         $this->assertDatabaseCount('customer_measurements', 0);
     }
 
+    public function test_zero_total_coupon_is_rejected_at_quote_and_placement_without_stock_or_coupon_writes(): void
+    {
+        config(['checkout.free_shipping_at_minor' => 1, 'checkout.cod_confirmation_hold_hours' => 24]);
+        $variant = $this->variant();
+        $coupon = Coupon::create(['code' => 'FULL', 'discount_type' => 'percentage', 'discount_value' => 100, 'is_active' => true]);
+        $cart = ['items' => [$this->line($variant)], 'coupon_code' => 'FULL'];
+        $this->postJson('/api/v1/checkout/quote', $cart)->assertUnprocessable()->assertJsonValidationErrors('coupon_code');
+        $this->place($cart)->assertUnprocessable()->assertJsonValidationErrors('coupon_code');
+        $this->assertDatabaseCount('orders', 0);
+        $this->assertSame(3, $variant->fresh()->stock_quantity);
+        $this->assertEquals(0, $coupon->fresh()->used_count);
+    }
+
     public function test_stock_coupon_and_checkout_key_are_consistent_across_retries_and_cancellation(): void
     {
         $variant = $this->variant();
@@ -175,7 +188,9 @@ class CheckoutSafetyTest extends TestCase
         }
         $workflow->recordPayment($order, 'receipt', '750.00', 'test-receipt-2', now(), $operator);
         $workflow->advanceOrder($order, 'shipped');
-        $workflow->advanceOrder($order, 'returned');
+        $workflow->updateCourierReturn($order, 'in_transit', [], 'Courier could not deliver', $operator);
+        $workflow->updateCourierReturn($order, 'received', [], 'Physically received', $operator);
+        $workflow->updateCourierReturn($order, 'inspected', [], 'Custom order not restockable', $operator);
         $workflow->recordPayment($order, 'refund', '1500.00', 'test-refund-1', now(), $operator);
         $this->assertSame('refunded', $order->fresh()->payment_status);
         $this->assertSame(0, $workflow->received($order));

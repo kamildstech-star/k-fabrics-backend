@@ -12,6 +12,9 @@ class CustomerOrderStatus
     public static function details(Order $order): array
     {
         return [
+            'rto_state' => array_key_exists($order->rto_state ?? '', Order::RTO_STATES) ? $order->rto_state : null,
+            'cod_settlement_pending' => $order->payment_method === 'cod'
+                && $order->order_status === 'delivered' && $order->payment_status === 'pending',
             'cod_confirmation_expires_at' => $order->payment_method === 'cod' && $order->order_status === 'pending'
                 ? $order->cod_confirmation_expires_at?->toISOString()
                 : null,

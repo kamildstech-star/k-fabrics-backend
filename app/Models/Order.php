@@ -41,7 +41,7 @@ class Order extends Model
         'advance_due_minor',
     ];
 
-    protected $hidden = ['idempotency_hash', 'checkout_hash', 'tracking_nonce'];
+    protected $hidden = ['idempotency_hash', 'checkout_hash', 'tracking_nonce', 'cod_settlement_key'];
 
     protected function casts(): array
     {
@@ -73,6 +73,17 @@ class Order extends Model
     public function payments(): HasMany
     {
         return $this->hasMany(OrderPayment::class);
+    }
+
+    public const RTO_STATES = [
+        'in_transit' => 'Returning to store',
+        'received' => 'Received by store',
+        'inspected' => 'Inspection complete',
+    ];
+
+    public function shipmentEvents(): HasMany
+    {
+        return $this->hasMany(OrderShipmentEvent::class);
     }
 
     public function items(): HasMany
