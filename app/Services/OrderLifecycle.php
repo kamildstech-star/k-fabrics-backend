@@ -24,6 +24,8 @@ class OrderLifecycle
 
     public const WHATSAPP_CANCEL_REASON = 'Customer canceled via WhatsApp confirmation';
 
+    public const COD_EXPIRY_CONFIRMATION_MESSAGE = 'This cash-on-delivery hold expired. Ask the customer to place a new order.';
+
     public function received(Order $order): int
     {
         return (int) $order->payments()->where('kind', 'receipt')->sum('amount_minor')
@@ -32,25 +34,43 @@ class OrderLifecycle
 
     public function confirm(Order $order, string $channel): Order
     {
-        return DB::transaction(function () use ($order, $channel): Order {
+        $confirmed = DB::transaction(function () use ($order, $channel): ?Order {
             $locked = $this->lock($order);
             if ($locked->order_status === 'confirmed') {
                 return $locked;
             }
+            if ($locked->order_status === 'cancelled' && $locked->cancelled_reason === self::COD_EXPIRY_REASON) {
+                return null;
+            }
             if ($locked->order_status !== 'pending') {
                 $this->invalid('order_status', 'Only a pending order can be confirmed.');
+            }
+            // Use the confirmation time under lock, not when the request entered the queue.
+            $now = now();
+            if ($this->isDueUnconfirmedCod($locked, $now)) {
+                $this->cancelAndRelease($locked, self::COD_EXPIRY_REASON);
+
+                return null;
             }
             if ($locked->payment_method === 'bank_transfer'
                 && $this->received($locked) < ($locked->advance_due_minor ?: Money::minor($locked->total_amount))) {
                 $this->invalid('payment_status', 'Record the verified payment before confirming a bank-transfer order.');
             }
             $locked->update([
-                'order_status' => 'confirmed', 'confirmed_at' => now(), 'confirmation_channel' => $channel,
+                'order_status' => 'confirmed', 'confirmed_at' => $now, 'confirmation_channel' => $channel,
                 'cod_confirmation_expires_at' => null,
             ]);
 
             return $locked;
         }, 3);
+
+        // The stock release must survive the rejected confirmation. Callers that
+        // already hold an outer transaction must handle this error inside that transaction.
+        if ($confirmed === null) {
+            $this->invalid('order_status', self::COD_EXPIRY_CONFIRMATION_MESSAGE);
+        }
+
+        return $confirmed;
     }
 
     public function cancel(Order $order, string $reason, string $channel): Order
@@ -67,18 +87,20 @@ class OrderLifecycle
             if ($channel === 'whatsapp_bot' && $locked->order_status !== 'pending') {
                 $this->invalid('order_status', 'This order is no longer awaiting WhatsApp confirmation.');
             }
+
             return $this->cancelAndRelease($locked, $reason);
         }, 3);
     }
 
     public function expireDueUnconfirmedCod(int $limit = 100): int
     {
-        if ((int) config('checkout.cod_confirmation_hold_hours') <= 0) {
+        if (! $this->codHoldIsEnabled()) {
             return 0;
         }
         $cutoff = now();
         $candidates = Order::query()->pendingCodConfirmation()
             ->where('payment_status', 'pending')
+            ->where('total_amount', '>', 0)
             ->where('cod_confirmation_expires_at', '<=', $cutoff)
             ->whereDoesntHave('payments')
             ->whereDoesntHave('stitchingRequests')
@@ -91,11 +113,7 @@ class OrderLifecycle
                 // Re-evaluate after obtaining the same row lock used by confirmation
                 // and payment recording. The list above is only an optimization.
                 $locked = Order::query()->lockForUpdate()->find($candidate->id);
-                if (! $locked || $locked->payment_method !== 'cod' || $locked->payment_status !== 'pending'
-                    || $locked->order_status !== 'pending' || $locked->confirmed_at !== null
-                    || $locked->confirmation_channel !== 'none'
-                    || ! $locked->cod_confirmation_expires_at || $locked->cod_confirmation_expires_at->gt($cutoff)
-                    || $locked->payments()->exists() || $locked->stitchingRequests()->exists()) {
+                if (! $locked || ! $this->isDueUnconfirmedCod($locked, $cutoff)) {
                     return false;
                 }
                 $this->cancelAndRelease($locked, self::COD_EXPIRY_REASON);
@@ -106,6 +124,25 @@ class OrderLifecycle
         }
 
         return $expired;
+    }
+
+    private function codHoldIsEnabled(): bool
+    {
+        return (int) config('checkout.cod_confirmation_hold_hours') > 0;
+    }
+
+    private function isDueUnconfirmedCod(Order $locked, CarbonInterface $cutoff): bool
+    {
+        return $this->codHoldIsEnabled()
+            && $locked->payment_method === 'cod'
+            && $locked->payment_status === 'pending'
+            && $locked->order_status === 'pending'
+            && $locked->confirmed_at === null
+            && $locked->confirmation_channel === 'none'
+            && Money::minor($locked->total_amount) > 0
+            && $locked->cod_confirmation_expires_at?->lte($cutoff)
+            && ! $locked->payments()->exists()
+            && ! $locked->stitchingRequests()->exists();
     }
 
     private function cancelAndRelease(Order $locked, string $reason): Order

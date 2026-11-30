@@ -10,6 +10,7 @@ use App\Models\ProductVariant;
 use App\Models\StitchingService;
 use App\Models\User;
 use App\Services\OrderLifecycle;
+use App\Services\WhatsAppOrderConfirmation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -103,6 +104,134 @@ class OrderFulfillmentSafetyTest extends TestCase
         $this->assertSame('pending', $second->fresh()->order_status);
     }
 
+    public function test_confirmation_is_open_just_before_the_hold_but_releases_once_at_the_exact_deadline(): void
+    {
+        $variant = $this->variant();
+        $coupon = Coupon::create([
+            'code' => 'HOLD-BOUNDARY-FIXTURE', 'discount_type' => 'fixed', 'discount_value' => 100,
+            'max_uses' => 5, 'is_active' => true,
+        ]);
+        $before = $this->place($variant, ['coupon_code' => $coupon->code]);
+        $at = $this->place($variant, ['coupon_code' => $coupon->code]);
+        $schedulerFirst = $this->place($variant, ['coupon_code' => $coupon->code]);
+        $deadline = $at->cod_confirmation_expires_at->copy();
+        $flow = app(OrderLifecycle::class);
+
+        $this->travelTo($deadline->copy()->subSecond());
+        $this->assertSame('confirmed', $flow->confirm($before, 'manual_call')->order_status);
+        $this->assertSame(17, $variant->fresh()->stock_quantity);
+
+        $this->travelTo($deadline);
+        $this->assertValidationField('order_status', fn () => $flow->confirm($at, 'manual_call'), OrderLifecycle::COD_EXPIRY_CONFIRMATION_MESSAGE);
+        $this->assertSame('cancelled', $at->fresh()->order_status);
+        $this->assertSame(OrderLifecycle::COD_EXPIRY_REASON, $at->fresh()->cancelled_reason);
+        $this->assertNull($at->fresh()->cod_confirmation_expires_at);
+        $this->assertSame(18, $variant->fresh()->stock_quantity);
+        $this->assertEquals(2, $coupon->fresh()->used_count);
+
+        // The scheduler can win the other ordering, but cannot release the first hold a second time.
+        $this->artisan('orders:expire-unconfirmed-cod')
+            ->expectsOutput('Released stock for 1 unconfirmed COD orders.')->assertSuccessful();
+        $this->assertValidationField('order_status', fn () => $flow->confirm($at, 'manual_call'), OrderLifecycle::COD_EXPIRY_CONFIRMATION_MESSAGE);
+        $this->assertValidationField('order_status', fn () => $flow->confirm($schedulerFirst, 'manual_call'), OrderLifecycle::COD_EXPIRY_CONFIRMATION_MESSAGE);
+        $this->assertSame('confirmed', $flow->confirm($before, 'manual_call')->order_status);
+        $this->artisan('orders:expire-unconfirmed-cod')
+            ->expectsOutput('Released stock for 0 unconfirmed COD orders.')->assertSuccessful();
+        $this->assertSame(19, $variant->fresh()->stock_quantity);
+        $this->assertEquals(1, $coupon->fresh()->used_count);
+    }
+
+    public function test_paused_policy_does_not_block_confirmation_of_a_previously_assigned_hold(): void
+    {
+        $variant = $this->variant();
+        $order = $this->place($variant);
+        $this->travelTo($order->cod_confirmation_expires_at->copy()->addSecond());
+
+        config(['checkout.cod_confirmation_hold_hours' => 0]);
+        $flow = app(OrderLifecycle::class);
+        $this->assertSame(0, $flow->expireDueUnconfirmedCod());
+        $this->assertSame('confirmed', $flow->confirm($order, 'manual_call')->order_status);
+        $this->assertNull($order->fresh()->cod_confirmation_expires_at);
+        config(['checkout.cod_confirmation_hold_hours' => 72]);
+        $this->assertSame(0, $flow->expireDueUnconfirmedCod());
+        $this->assertSame(19, $variant->fresh()->stock_quantity);
+    }
+
+    public function test_confirmation_does_not_expire_orders_excluded_from_the_cod_hold(): void
+    {
+        $variant = $this->variant();
+        $paid = $this->place($variant);
+        $bank = $this->place($variant, ['payment_method' => 'bank_transfer']);
+        $legacy = $this->historicalOrder();
+        $legacyTailoring = $this->place($variant);
+        $free = $this->place($variant);
+        $deadline = $paid->cod_confirmation_expires_at->copy();
+        $legacyTailoring->stitchingRequests()->create([
+            'request_type' => 'standalone_stitching', 'measurement_method' => 'sample', 'status' => 'awaiting_fabric',
+        ]);
+        $free->update(['total_amount' => '0.00']);
+
+        $flow = app(OrderLifecycle::class);
+        $flow->recordPayment($paid, 'receipt', '50.00', 'fixture-prior-partial-receipt', now(), null);
+        // Ensure that even a stale deadline cannot cause release for excluded orders.
+        $paid->update(['cod_confirmation_expires_at' => $deadline]);
+        $bank->update(['cod_confirmation_expires_at' => $deadline]);
+        $this->travelTo($deadline);
+
+        $this->assertSame(0, $flow->expireDueUnconfirmedCod());
+        $this->assertSame('confirmed', $flow->confirm($legacy, 'manual_call')->order_status);
+        $this->assertSame('confirmed', $flow->confirm($paid, 'manual_call')->order_status);
+        $this->assertSame('confirmed', $flow->confirm($legacyTailoring, 'manual_call')->order_status);
+        $this->assertSame('confirmed', $flow->confirm($free, 'manual_call')->order_status);
+        $this->assertValidationField('payment_status', fn () => $flow->confirm($bank, 'advance_paid'));
+        $this->assertSame('pending', $bank->fresh()->order_status);
+        $this->assertSame(16, $variant->fresh()->stock_quantity);
+    }
+
+    public function test_late_verified_whatsapp_confirmation_keeps_expiry_committed_through_the_outer_transaction(): void
+    {
+        config(['checkout.cod_confirmation_hold_hours' => 1]);
+        $variant = $this->variant();
+        $order = $this->place($variant);
+        $this->travelTo($order->cod_confirmation_expires_at);
+        config([
+            'services.whatsapp.enabled' => true,
+            'services.whatsapp.verify_token' => 'fixture-verify-token',
+            'services.whatsapp.app_secret' => 'fixture-app-secret',
+            'services.whatsapp.access_token' => 'fixture-access-token',
+            'services.whatsapp.phone_number_id' => '123456',
+            'services.whatsapp.api_version' => 'v23.0',
+            'services.whatsapp.confirmation_template' => 'fixture_order_confirmation',
+        ]);
+
+        $body = json_encode([
+            'object' => 'whatsapp_business_account',
+            'entry' => [['changes' => [[
+                'field' => 'messages',
+                'value' => [
+                    'metadata' => ['phone_number_id' => '123456'],
+                    'messages' => [[
+                        'type' => 'button',
+                        'from' => '92'.substr($order->customer_phone, 1),
+                        'button' => ['payload' => app(WhatsAppOrderConfirmation::class)->button($order, 'confirm')],
+                    ]],
+                ],
+            ]]]],
+        ], JSON_THROW_ON_ERROR);
+        $headers = [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_X_HUB_SIGNATURE_256' => 'sha256='.hash_hmac('sha256', $body, 'fixture-app-secret'),
+        ];
+
+        $this->call('POST', '/api/v1/webhooks/whatsapp', [], [], [], $headers, $body)->assertNoContent();
+        $this->assertSame('cancelled', $order->fresh()->order_status);
+        $this->assertSame(OrderLifecycle::COD_EXPIRY_REASON, $order->fresh()->cancelled_reason);
+        $this->assertSame(20, $variant->fresh()->stock_quantity);
+        $this->call('POST', '/api/v1/webhooks/whatsapp', [], [], [], $headers, $body)->assertNoContent();
+        $this->assertSame(0, app(OrderLifecycle::class)->expireDueUnconfirmedCod());
+        $this->assertSame(20, $variant->fresh()->stock_quantity);
+    }
+
     public function test_dispatch_requires_saved_courier_and_consignment_id(): void
     {
         $order = $this->place($this->variant());
@@ -135,13 +264,16 @@ class OrderFulfillmentSafetyTest extends TestCase
             ->assertOk()->assertSee('COD Needs Confirmation')->assertSee('COD Hold Deadline (PKT)');
     }
 
-    private function assertValidationField(string $field, callable $action): void
+    private function assertValidationField(string $field, callable $action, ?string $message = null): void
     {
         try {
             $action();
             $this->fail("Expected validation error for $field.");
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey($field, $exception->errors());
+            if ($message !== null) {
+                $this->assertSame($message, $exception->errors()[$field][0]);
+            }
         }
     }
 

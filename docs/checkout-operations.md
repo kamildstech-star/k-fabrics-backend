@@ -13,7 +13,7 @@
 
 ## Operator flow
 
-1. Open the new order in Filament. Verify the COD order with the customer. For bank transfer, match the actual external bank reference and amount before confirmation.
+1. Open the new order in Filament. Verify the COD order with the customer before its hold deadline. At the deadline, an eligible unconfirmed COD order can no longer be confirmed even if the scheduler has not run; a late attempt cancels it and releases stock and the coupon once. Ask the customer to place a new order. A previously recorded receipt, including a partial receipt, excludes the order from automatic expiry. For bank transfer, match the actual external bank reference and amount before confirmation.
 2. Use **Record verified payment / refund** for a receipt; a payment entry records an external action and does not move money. Use unique references; the linked Payments section lists amounts, transaction times and staff.
 3. Use **Confirm order**. For tailoring, record when the customer fabric has been received, verify the advance, then move each tailoring request through one stage at a time. Custom-fit variants use atelier fabric, so their inbound step is already recorded.
 4. Use **Update fulfillment** to pack, dispatch and mark delivery. All stitching lines must be ready to pack. The verified remaining bank transfer balance is required before dispatch. Record applicable courier details in the order.

@@ -33,7 +33,7 @@ class EditOrder extends EditRecord
                 ->label('Confirm order')
                 ->visible(fn (): bool => $this->record->order_status === 'pending')
                 ->requiresConfirmation()
-                ->modalDescription('Confirm the customer’s order. For COD, verify the order with the customer first.')
+                ->modalDescription('For COD, verify with the customer first. If their stock hold has expired, they will need to place a new order.')
                 ->action(fn () => $this->perform(fn () => app(OrderLifecycle::class)->confirm(
                     $this->record, $this->record->payment_method === 'cod' ? 'manual_call' : 'advance_paid'
                 ))),
@@ -76,11 +76,11 @@ class EditOrder extends EditRecord
     {
         try {
             $action();
-            $this->record->refresh();
-            $this->refreshFormData(['order_status', 'payment_status', 'confirmation_channel', 'confirmed_at', 'cancelled_reason']);
             Notification::make()->title('Order updated')->success()->send();
         } catch (ValidationException $exception) {
             Notification::make()->title($exception->getMessage())->danger()->send();
         }
+        $this->record->refresh();
+        $this->refreshFormData(['order_status', 'payment_status', 'confirmation_channel', 'confirmed_at', 'cancelled_reason']);
     }
 }

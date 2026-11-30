@@ -11,9 +11,11 @@ use App\Services\Money;
 use App\Services\OrderLifecycle;
 use Filament\Forms;
 use Filament\Forms\Form;
+use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Tables;
 use Filament\Tables\Table;
+use Illuminate\Validation\ValidationException;
 
 class OrderResource extends Resource
 {
@@ -299,8 +301,16 @@ class OrderResource extends Resource
                     ->visible(fn (Order $record) => $record->payment_method === 'cod' && $record->order_status === 'pending')
                     ->requiresConfirmation()
                     ->modalHeading('Confirm COD Order Manually')
-                    ->modalDescription('Confirm that the customer was contacted by phone and confirmed this order.')
-                    ->action(fn (Order $record) => app(OrderLifecycle::class)->confirm($record, 'manual_call')),
+                    ->modalDescription('Confirm only after speaking with the customer. If the stock hold has expired, the order is cancelled and the customer must place a new order.')
+                    ->action(function (Order $record): void {
+                        try {
+                            app(OrderLifecycle::class)->confirm($record, 'manual_call');
+                            Notification::make()->title('COD order confirmed')->success()->send();
+                        } catch (ValidationException $exception) {
+                            $record->refresh();
+                            Notification::make()->title($exception->getMessage())->danger()->send();
+                        }
+                    }),
                 Tables\Actions\Action::make('printTailorSheet')
                     ->label('Tailor Sheet')
                     ->icon('heroicon-o-printer')

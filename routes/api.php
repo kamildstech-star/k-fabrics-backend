@@ -39,6 +39,9 @@ Route::prefix('v1')->group(function () {
     Route::post('/coupons/validate', [CouponController::class, 'validateCoupon']);
     Route::get('/checkout/delivery', CheckoutDeliveryController::class)->middleware('throttle:30,1,checkout-delivery');
     Route::post('/checkout/quote', [OrderController::class, 'quote'])->middleware('throttle:30,1,checkout-quote');
+    Route::post('/checkout/attempt', [OrderController::class, 'registerAttempt'])->middleware('throttle:10,1,checkout-attempt-create');
+    Route::post('/checkout/attempt/status', [OrderController::class, 'attemptStatus'])->middleware('throttle:30,1,checkout-attempt-status');
+    Route::post('/checkout/attempt/discard', [OrderController::class, 'discardAttempt'])->middleware('throttle:10,1,checkout-attempt-discard');
     Route::post('/checkout/send-otp', [CheckoutOtpController::class, 'sendOtp'])->middleware('throttle:8,1,checkout-send-otp');
     Route::post('/checkout/verify-otp', [CheckoutOtpController::class, 'verifyOtp'])->middleware('throttle:12,1,checkout-verify-otp');
     Route::post('/orders', [OrderController::class, 'store'])->middleware('throttle:12,1,checkout-order');

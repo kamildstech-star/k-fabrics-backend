@@ -8,8 +8,10 @@ use App\Http\Requests\Api\V1\CreateOrderRequest;
 use App\Http\Resources\Api\V1\OrderResource;
 use App\Jobs\SendOrderConfirmationWhatsApp;
 use App\Jobs\SendOrderReceipt;
+use App\Models\CheckoutAttempt;
 use App\Models\Order;
 use App\Models\ProductVariant;
+use App\Services\CheckoutAttempts;
 use App\Services\CheckoutDelivery;
 use App\Services\CheckoutPricing;
 use App\Services\Money;
@@ -34,9 +36,35 @@ class OrderController extends Controller
         return response()->json(['data' => $pricing->publicQuote($pricing->calculate($request->validated()))]);
     }
 
-    public function store(CreateOrderRequest $request, CheckoutPricing $pricing, OtpService $otp, OrderTracking $tracking, CheckoutDelivery $delivery): JsonResponse
+    public function registerAttempt(Request $request, CheckoutAttempts $attempts): JsonResponse
+    {
+        return response()->json(['data' => null, 'attempt_key' => $attempts->register($request)], 201, ['Cache-Control' => CheckoutAttempts::CACHE_CONTROL]);
+    }
+
+    public function attemptStatus(Request $request, CheckoutAttempts $attempts, CheckoutPricing $pricing, OrderTracking $tracking): JsonResponse
+    {
+        $order = $attempts->status($request);
+
+        return $order ? $this->orderResponse($order, $pricing, $tracking, false, redacted: true) : $this->emptyAttemptResponse();
+    }
+
+    public function discardAttempt(Request $request, CheckoutAttempts $attempts, CheckoutPricing $pricing, OrderTracking $tracking): JsonResponse
+    {
+        $order = $attempts->discard($request);
+
+        return $order ? $this->orderResponse($order, $pricing, $tracking, false, redacted: true) : $this->emptyAttemptResponse();
+    }
+
+    private function emptyAttemptResponse(): JsonResponse
+    {
+        return response()->json(['data' => null], 200, ['Cache-Control' => CheckoutAttempts::CACHE_CONTROL]);
+    }
+
+    public function store(CreateOrderRequest $request, CheckoutPricing $pricing, OtpService $otp, OrderTracking $tracking, CheckoutDelivery $delivery, CheckoutAttempts $attempts): JsonResponse
     {
         $input = $request->validated();
+        $key = $input['idempotency_key'];
+        $attempt = $attempts->orderRequest($request, $key);
         $user = $request->hasSession() ? $request->user('web') : null;
         $phone = $otp->normalizePhone($input['customer_phone']);
         if (! preg_match('/^03[0-9]{9}$/D', $phone)) {
@@ -49,11 +77,10 @@ class OrderController extends Controller
         }
         ksort($files);
         $fileDigests = array_map(fn ($file) => hash_file('sha256', $file->getRealPath()), $files);
-        $key = $input['idempotency_key'] ?? null;
         $keyHash = $key ? hash_hmac('sha256', $key, (string) config('app.key')) : null;
         $payload = Arr::except($input, ['idempotency_key', 'verification_token', 'expected_total_amount', 'design_reference_image', 'design_reference_images']);
         $checkoutHash = hash('sha256', json_encode($this->canonical([$user?->id, $payload, $fileDigests]), JSON_THROW_ON_ERROR));
-        if ($order = $this->previousOrder($keyHash, $checkoutHash)) {
+        if ($order = $this->previousOrder($request, $attempts, $attempt, $keyHash, $checkoutHash)) {
             return $this->orderResponse($order, $pricing, $tracking, false);
         }
 
@@ -78,9 +105,10 @@ class OrderController extends Controller
                 $paths[$index] = $path;
             }
 
-            $order = DB::transaction(function () use ($input, $available, $pricing, $otp, $tracking, $user, $keyHash, $checkoutHash, $paths, &$created): Order {
+            $order = DB::transaction(function () use ($request, $attempts, $input, $available, $pricing, $otp, $tracking, $user, $key, $keyHash, $checkoutHash, $paths, &$created): Order {
                 $created = false;
-                if ($existing = $this->previousOrder($keyHash, $checkoutHash)) {
+                $attempt = $attempts->orderRequest($request, $key, lock: true);
+                if ($existing = $this->previousOrder($request, $attempts, $attempt, $keyHash, $checkoutHash, lock: true)) {
                     return $existing;
                 }
                 $totals = $pricing->calculate($input, lock: true);
@@ -178,6 +206,9 @@ class OrderController extends Controller
                     ]);
                 }
                 $tracking->issue($order);
+                if ($attempt) {
+                    $attempts->complete($attempt, $order);
+                }
                 $created = true;
 
                 return $order;
@@ -185,7 +216,8 @@ class OrderController extends Controller
         } catch (Throwable $exception) {
             Storage::disk('local')->delete(array_values($paths));
             // The winner may commit after our initial check but before we obtain inventory locks.
-            if ($existing = $this->previousOrder($keyHash, $checkoutHash)) {
+            $current = $attempts->orderRequest($request, $key);
+            if ($existing = $this->previousOrder($request, $attempts, $current, $keyHash, $checkoutHash)) {
                 return $this->orderResponse($existing, $pricing, $tracking, false);
             }
             throw $exception;
@@ -218,12 +250,14 @@ class OrderController extends Controller
         return array_map(fn ($entry) => is_array($entry) ? $this->canonical($entry) : $entry, $value);
     }
 
-    private function previousOrder(?string $keyHash, string $checkoutHash): ?Order
+    private function previousOrder(Request $request, CheckoutAttempts $attempts, ?CheckoutAttempt $attempt, ?string $keyHash, string $checkoutHash, bool $lock = false): ?Order
     {
         if (! $keyHash) {
             return null;
         }
-        $order = Order::query()->where('idempotency_hash', $keyHash)->first();
+        $order = $attempt
+            ? $attempts->placedOrder($request, $attempt, $lock)
+            : Order::query()->where('idempotency_hash', $keyHash)->first();
         if ($order && ! hash_equals($order->checkout_hash ?? '', $checkoutHash)) {
             throw ValidationException::withMessages(['idempotency_key' => 'This checkout key already belongs to a different order.']);
         }
@@ -231,10 +265,29 @@ class OrderController extends Controller
         return $order;
     }
 
-    private function orderResponse(Order $order, CheckoutPricing $pricing, OrderTracking $tracking, bool $created): JsonResponse
+    private function orderResponse(Order $order, CheckoutPricing $pricing, OrderTracking $tracking, bool $created, bool $redacted = false): JsonResponse
     {
-        $order->load(['items.stitchingRequest', 'stitchingRequests.stitchingService', 'stitchingRequests.measurement']);
-        $data = (new OrderResource($order))->resolve();
+        if ($redacted) {
+            $order->load(['items', 'stitchingRequests']);
+            $data = [
+                'order_number' => $order->order_number,
+                'total_amount' => (float) $order->total_amount,
+                'advance_due' => Money::publicAmount((int) $order->advance_due_minor),
+                'payment_method' => $order->payment_method,
+                'payment_status' => $order->payment_status,
+                'order_status' => $order->order_status,
+                'confirmation_channel' => $order->confirmation_channel,
+                'confirmed_at' => $order->confirmed_at?->toISOString(),
+                'cod_confirmation_expires_at' => $order->cod_confirmation_expires_at?->toISOString(),
+                'created_at' => $order->created_at?->toISOString(),
+                'stitching_requests' => $order->stitchingRequests
+                    ->map(fn ($booking) => $booking->only(['request_type', 'status', 'measurement_method']))
+                    ->values()->all(),
+            ];
+        } else {
+            $order->load(['items.stitchingRequest', 'stitchingRequests.stitchingService', 'stitchingRequests.measurement']);
+            $data = (new OrderResource($order))->resolve();
+        }
         $data['tracking_token'] = $tracking->token($order);
         $data['receipt'] = app(OrderReceipt::class)->details($order);
         $total = Money::minor($order->total_amount);
@@ -254,7 +307,7 @@ class OrderController extends Controller
             }
         }
 
-        return response()->json(['data' => $data], $created ? 201 : 200, ['Cache-Control' => 'no-store']);
+        return response()->json(['data' => $data], $created ? 201 : 200, ['Cache-Control' => CheckoutAttempts::CACHE_CONTROL]);
     }
 
     private function measurement(array $data, Order $order): array

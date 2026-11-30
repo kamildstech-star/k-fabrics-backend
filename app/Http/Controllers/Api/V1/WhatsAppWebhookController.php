@@ -69,31 +69,32 @@ class WhatsAppWebhookController extends Controller
             return;
         }
 
-        try {
-            DB::transaction(function () use ($sender, $button, $parts, $confirmation) {
-                $order = Order::query()->whereKey($parts[2])->lockForUpdate()->first();
-                if (! $order || $order->payment_method !== 'cod' || $order->order_status !== 'pending'
-                    || ! $order->created_at || $order->created_at->lt(now()->subDays(2))
-                    || ! hash_equals($confirmation->button($order, $parts[1]), $button)) {
-                    return;
-                }
+        DB::transaction(function () use ($sender, $button, $parts, $confirmation) {
+            $order = Order::query()->whereKey($parts[2])->lockForUpdate()->first();
+            if (! $order || $order->payment_method !== 'cod' || $order->order_status !== 'pending'
+                || ! $order->created_at || $order->created_at->lt(now()->subDays(2))
+                || ! hash_equals($confirmation->button($order, $parts[1]), $button)) {
+                return;
+            }
 
-                $normalizer = app(OtpService::class);
-                $phone = $normalizer->normalizePhone($sender);
-                if (! preg_match('/^03[0-9]{9}$/D', $phone)
-                    || ! hash_equals($normalizer->normalizePhone($order->customer_phone), $phone)) {
-                    return;
-                }
+            $normalizer = app(OtpService::class);
+            $phone = $normalizer->normalizePhone($sender);
+            if (! preg_match('/^03[0-9]{9}$/D', $phone)
+                || ! hash_equals($normalizer->normalizePhone($order->customer_phone), $phone)) {
+                return;
+            }
 
+            try {
                 $lifecycle = app(OrderLifecycle::class);
                 if ($parts[1] === 'confirm') {
                     $lifecycle->confirm($order, 'whatsapp_bot');
                 } else {
                     $lifecycle->cancel($order, OrderLifecycle::WHATSAPP_CANCEL_REASON, 'whatsapp_bot');
                 }
-            });
-        } catch (ValidationException) {
-            // The order is already handled or cannot transition; retries need no action.
-        }
+            } catch (ValidationException) {
+                // A late confirmation may expire the hold. Handle the rejection
+                // within the outer transaction so its stock release is committed.
+            }
+        }, 3);
     }
 }

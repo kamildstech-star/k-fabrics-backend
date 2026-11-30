@@ -1,6 +1,8 @@
 <?php
 
+use App\Models\CheckoutAttempt;
 use App\Models\OtpVerification;
+use App\Services\CheckoutAttempts;
 use App\Services\OrderLifecycle;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -30,3 +32,6 @@ Artisan::command('orders:expire-unconfirmed-cod {--limit=100}', function () {
 Schedule::command('orders:expire-unconfirmed-cod')->everyFifteenMinutes()->withoutOverlapping(30);
 
 Schedule::command('auth:clear-resets')->daily();
+
+Schedule::call(fn () => CheckoutAttempt::query()->where('expires_at', '<=', now()->subHours(CheckoutAttempts::RECOVERY_GRACE_HOURS))->delete())
+    ->name('prune-checkout-attempts')->hourly();
