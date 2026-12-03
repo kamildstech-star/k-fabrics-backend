@@ -68,8 +68,8 @@ class StorefrontRecovery
         $code = $broker->createToken($customer);
 
         try {
-            $this->send($customer->email, 'Reset your K. Fabrics password', [
-                'A password reset was requested for your K. Fabrics account.',
+            $this->send($customer->email, 'Reset your Kainat Stiching password', [
+                'A password reset was requested for your Kainat Stiching account.',
                 'If you made this request, open '.$this->storefrontOrigin().'/reset-password and enter your email and this one-time code:',
                 $code,
                 'The code expires after '.(string) config('auth.passwords.users.expire').' minutes. Do not share it. Ignore this email if you did not request a new password.',
@@ -100,8 +100,8 @@ class StorefrontRecovery
             return;
         }
 
-        $this->send($order->customer_email, 'Your private K. Fabrics tracking code', [
-            'A copy of the private tracking code for your K. Fabrics order was requested.',
+        $this->send($order->customer_email, 'Your private Kainat Stiching tracking code', [
+            'A copy of the private tracking code for your Kainat Stiching order was requested.',
             'Open '.$this->storefrontOrigin().'/track-order and enter these details:',
             'Order number: '.$order->order_number,
             'Private tracking code: '.$code,

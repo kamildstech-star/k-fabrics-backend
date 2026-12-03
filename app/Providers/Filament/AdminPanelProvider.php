@@ -27,7 +27,7 @@ class AdminPanelProvider extends PanelProvider
             ->id('admin')
             ->path('admin')
             ->login()
-            ->brandName('K. Fabrics')
+            ->brandName('Kainat Stiching')
             ->colors([
                 'primary' => Color::hex('#B89B5E'),
             ])

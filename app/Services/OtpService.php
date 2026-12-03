@@ -186,7 +186,7 @@ class OtpService
                 ->asForm()->connectTimeout(3)->timeout(7)
                 ->post('https://api.twilio.com/2010-04-01/Accounts/'.rawurlencode($sid).'/Messages.json', $sender + [
                     'To' => '+92'.substr($phone, 1),
-                    'Body' => "Your K. Fabrics verification code is {$code}. Valid for 5 minutes.",
+                    'Body' => "Your Kainat Stiching verification code is {$code}. Valid for 5 minutes.",
                 ]);
 
             return $result->successful() && filled($result->json('sid'));

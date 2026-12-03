@@ -92,6 +92,8 @@ class PrivateOrderReceiptTest extends TestCase
             $destination = $message->getSymfonyMessage()->getTo();
             $this->assertCount(1, $destination);
             $this->assertSame('customer@example.test', $destination[0]->getAddress());
+            $this->assertSame('Your Kainat Stiching order receipt', $message->getSymfonyMessage()->getSubject());
+            $this->assertStringContainsString('Kainat Stiching received your order.', $body);
             $this->assertStringContainsString($response->json('data.tracking_token'), $body);
             $this->assertStringContainsString("https://shop.example.test/track-order\n", $body);
             $this->assertStringNotContainsString('private fixture address', $body);

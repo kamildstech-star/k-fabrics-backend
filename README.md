@@ -1,6 +1,6 @@
-# K. Fabrics API and admin
+# Kainat Stiching API and admin
 
-Laravel API for the K. Fabrics Nuxt storefront and Filament workshop/admin panel. Production releases must be coordinated with the corresponding storefront release because the checkout, tracking and browser-session APIs changed.
+Laravel API for the Kainat Stiching Nuxt storefront and Filament workshop/admin panel. Production releases must be coordinated with the corresponding storefront release because the checkout, tracking and browser-session APIs changed.
 
 ## Local setup
 
@@ -63,3 +63,11 @@ Both email flows are disabled by default. Configure `SESSION_DRIVER=database` on
 ### Returns and exchanges
 
 The policy page accepts one support case per delivered order, with the original signed-in account or private tracking code. In **Orders & Fulfillment → Returns & Exchanges**, staff review and record the status and private case notes. This does not send messages or change payment, inventory or order status. Confirm eligibility and handover with the buyer through the published support channel; use verified payment and inventory workflows for any refund or replacement.
+
+### Rebrand rollout
+
+The storefront-facing messages and staff heading use the display brand
+Kainat Stiching. Keep `APP_NAME`, session configuration, origins, existing
+public URLs, and sender addresses unchanged for this release. If production
+overrides `MAIL_FROM_NAME` or uses an external WhatsApp template with the old
+brand, update that display name or provider template separately after review.

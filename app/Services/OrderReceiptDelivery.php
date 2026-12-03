@@ -44,7 +44,7 @@ class OrderReceiptDelivery
             $total = Money::decimal(Money::minor($order->total_amount));
             $url = $this->trackingUrl();
             $body = implode("\n", [
-                'K. Fabrics received your order.',
+                'Kainat Stiching received your order.',
                 '',
                 "Order number: {$reference}",
                 "Order total: PKR {$total}",
@@ -58,7 +58,7 @@ class OrderReceiptDelivery
             ]);
             try {
                 $sent = Mail::mailer((string) config('checkout.receipt_email_mailer'))
-                    ->raw($body, fn ($message) => $message->to($order->customer_email)->subject('Your K. Fabrics order receipt'));
+                    ->raw($body, fn ($message) => $message->to($order->customer_email)->subject('Your Kainat Stiching order receipt'));
             } catch (Throwable) {
                 // Transport exceptions may include recipient details. Log only a generic failure.
                 throw new RuntimeException('Transactional order receipt delivery failed.');

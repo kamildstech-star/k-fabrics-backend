@@ -12,7 +12,7 @@ class MakeStaffAccount extends Command
 {
     protected $signature = 'kf:make-admin';
 
-    protected $description = 'Create a new K. Fabrics staff administrator with an interactive password prompt';
+    protected $description = 'Create a new Kainat Stiching staff administrator with an interactive password prompt';
 
     public function handle(): int
     {
