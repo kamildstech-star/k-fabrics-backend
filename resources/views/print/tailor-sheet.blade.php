@@ -367,7 +367,7 @@
 <body>
     <div class="no-print-bar">
         <div>
-            <strong>K. Fabrics Workshop Job Ticket</strong> &bull; {{ $order->order_number }}
+            <strong>Kainat Stiching Workshop Job Ticket</strong> &bull; {{ $order->order_number }}
         </div>
         <div style="display: flex; gap: 16px; align-items: center;">
             <a href="javascript:history.back()" class="btn-back">&larr; Back to Admin</a>
@@ -384,7 +384,7 @@
         <!-- Sheet Header -->
         <div class="sheet-header">
             <div>
-                <h1 class="brand-title">K. Fabrics</h1>
+                <h1 class="brand-title">Kainat Stiching</h1>
                 <div class="brand-subtitle">Atelier Master Tailor Sheet & Packing Ticket</div>
             </div>
             <div class="doc-badge">
